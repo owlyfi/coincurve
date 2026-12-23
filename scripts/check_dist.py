@@ -62,7 +62,7 @@ def check_licenses(archive: Path, names: list[str], prefix: str, licenses: set[s
         raise RuntimeError(message)
 
 
-def check_distribution(directory: Path, expected_version: str) -> None:
+def check_distribution(directory: Path, expected_version: str, platforms: set[str]) -> None:
     sdists = sorted(directory.glob("*.tar.gz"))
     if len(sdists) != 1:
         message = f"Expected exactly one source distribution, found: {[path.name for path in sdists]}"
@@ -83,7 +83,7 @@ def check_distribution(directory: Path, expected_version: str) -> None:
 
     wheels = sorted(directory.glob("*.whl"))
     actual = {classify_wheel(wheel, version) for wheel in wheels}
-    expected = {(python, platform) for python in PYTHON_TAGS for platform in PLATFORM_TAGS}
+    expected = {(python, platform) for python in PYTHON_TAGS for platform in platforms}
 
     missing = sorted(expected - actual)
     unexpected = sorted(actual - expected)
@@ -103,8 +103,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Verify coincurve release artifacts")
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--without", action="append", default=[], choices=sorted(PLATFORM_TAGS))
     args = parser.parse_args()
-    check_distribution(args.directory, args.version)
+    check_distribution(args.directory, args.version, PLATFORM_TAGS - set(args.without))
 
 
 if __name__ == "__main__":

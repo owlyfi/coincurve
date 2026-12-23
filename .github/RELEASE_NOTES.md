@@ -9,7 +9,12 @@ Built from upstream commit [`2d11b116`](https://github.com/ofek/coincurve/commit
 - The version is `22.0.0+owly.1`. No other library code is changed.
 - Wheels are built only for CPython 3.14 (not free-threaded): Linux x86_64 and aarch64 (manylinux), and macOS arm64. The sdist is included.
 - The upstream workflows that build, test and publish were replaced by one that publishes to this GitHub Release only. Nothing is published to PyPI.
-- `scripts/check_dist.py` expects this smaller set of files and also checks the license files. `scripts/check_eth_keys.py` is new.
+- `scripts/check_dist.py` expects this smaller set of files and also checks the license files. `scripts/check_eth_keys.py` and `scripts/build_macos_wheel.sh` are new.
+
+### How the files were built
+
+- The Linux wheels and the sdist were built and tested by GitHub Actions from the tagged commit.
+- The macOS arm64 wheel was **built locally**, not by CI, on an owlyfi Mac from a clean checkout of the same tagged commit with `scripts/build_macos_wheel.sh`. It was added to the release after the CI run.
 
 The upstream test suite passed against each wheel and against the sdist build.
 
