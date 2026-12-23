@@ -1,0 +1,256 @@
+# Builds the unofficial owlyfi wheels and publishes them to a GitHub Release of this fork.
+# The file name differs from upstream's build.yml so that the upstream workflows can stay
+# disabled in the repository settings without affecting this one.
+name: owly-release
+
+on:
+  push:
+    branches:
+    - owly/**
+    tags:
+    - v*owly*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owly-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  PYTHON_VERSION: '3.14'
+  COINCURVE_IGNORE_SYSTEM_LIB: 'ON'
+  COINCURVE_SECP256K1_STATIC: 'ON'
+  COINCURVE_CROSS_HOST: ''
+  CIBW_ENVIRONMENT_PASS_LINUX: >
+    COINCURVE_IGNORE_SYSTEM_LIB
+    COINCURVE_SECP256K1_STATIC
+    COINCURVE_CROSS_HOST
+  CIBW_BEFORE_ALL_MACOS: ./.github/scripts/install-macos-build-deps.sh
+  CIBW_TEST_REQUIRES: pytest
+  CIBW_TEST_COMMAND: >
+    python -c
+    "from coincurve import PrivateKey;
+    a=PrivateKey();
+    b=PrivateKey();
+    assert a.ecdh(b.public_key.format())==b.ecdh(a.public_key.format())
+    " &&
+    python -m pytest {project}
+
+jobs:
+  quality:
+    name: Static analysis and types
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install Hatch
+      uses: pypa/hatch@1c37a87f6963361f9d6829f5cf11ad717a0e1f87 # install
+
+    - name: Run static analysis
+      run: hatch fmt --check
+
+    - name: Check types
+      run: hatch run types:check
+
+  sdist:
+    name: Build and test source distribution
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Build source distribution
+      run: |
+        python -m pip install build
+        python -m build --sdist
+
+    - name: Install source distribution and run tests
+      run: |
+        python -m pip install pytest pytest-randomly dist/*.tar.gz
+        python -m pytest tests
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: artifact-sdist
+        path: dist/*.tar.gz
+        if-no-files-found: error
+
+  wheels:
+    name: Build and test wheel for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: linux-x86_64
+          os: ubuntu-latest
+          arch: x86_64
+        - name: linux-aarch64
+          os: ubuntu-24.04-arm
+          arch: aarch64
+        - name: macos-arm64
+          os: macos-latest
+          arch: arm64
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Build wheel
+      uses: pypa/cibuildwheel@294735312765b09d24a2fbec22660ce817587d55 # v4.1.0
+      env:
+        CIBW_ARCHS: ${{ matrix.arch }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+
+    - name: Check signing through eth-keys
+      run: >
+        uv run --no-project --python "$PYTHON_VERSION"
+        --with "$(ls wheelhouse/*.whl)"
+        --with 'eth-account>=0.13.7,<0.14'
+        scripts/check_eth_keys.py
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: artifact-wheel-${{ matrix.name }}
+        path: wheelhouse/*.whl
+        if-no-files-found: error
+
+  validate:
+    name: Validate release artifacts
+    needs:
+    - quality
+    - sdist
+    - wheels
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        pattern: artifact-*
+        merge-multiple: true
+        path: dist
+
+    - name: Validate metadata and wheel contents
+      run: |
+        pipx run twine check --strict dist/*
+        pipx run check-wheel-contents dist/*.whl
+
+    - name: Validate artifact inventory, version and licenses
+      run: |
+        version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/coincurve/__init__.py)"
+        if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+          echo "Tag $GITHUB_REF_NAME does not match version $version" >&2
+          exit 1
+        fi
+        python3 scripts/check_dist.py dist "$version"
+
+    - name: Write checksums
+      working-directory: dist
+      run: |
+        sha256sum -- * > ../SHA256SUMS
+        mv ../SHA256SUMS .
+        cat SHA256SUMS
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: release-files
+        path: dist/*
+        if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs:
+    - validate
+    runs-on: ubuntu-latest
+    if: github.repository == 'owlyfi/coincurve' && github.ref_type == 'tag'
+
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: release-files
+        path: dist
+
+    - name: Create release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: >
+        gh release create "$GITHUB_REF_NAME" dist/*
+        --repo "$GITHUB_REPOSITORY"
+        --verify-tag
+        --title "coincurve ${GITHUB_REF_NAME#v} (unofficial owlyfi build)"
+        --notes-file .github/RELEASE_NOTES.md
+
+  verify-release:
+    name: Verify published wheel on ${{ matrix.name }}
+    needs:
+    - release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: linux-x86_64
+          os: ubuntu-latest
+          wheel: manylinux*_x86_64
+        - name: linux-aarch64
+          os: ubuntu-24.04-arm
+          wheel: manylinux*_aarch64
+        - name: macos-arm64
+          os: macos-latest
+          wheel: macosx_*_arm64
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+
+    - name: Install from the release URL and check signing through eth-keys
+      env:
+        WHEEL_PATTERN: ${{ matrix.wheel }}
+      run: |
+        base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/${GITHUB_REF_NAME//+/%2B}"
+        curl -fsSL --retry 5 --retry-all-errors -o SHA256SUMS "$base/SHA256SUMS"
+        found=0
+        while read -r sha256 name; do
+          # shellcheck disable=SC2053
+          [[ "$name" == *$WHEEL_PATTERN.whl ]] || continue
+          found=1
+          url="$base/${name//+/%2B}#sha256=$sha256"
+          echo "Installing $url"
+          uv run --no-project --no-cache --python "$PYTHON_VERSION" \
+            --with "coincurve @ $url" \
+            --with 'eth-account>=0.13.7,<0.14' \
+            scripts/check_eth_keys.py
+        done < SHA256SUMS
+        [[ "$found" == 1 ]]

@@ -101,12 +101,9 @@ VENDORED_LIBRARY_STATIC_BUILD = { env = "COINCURVE_SECP256K1_STATIC", default = 
 # --- cibuildwheel ---
 [tool.cibuildwheel]
 build = [
-    "cp310-*",
-    "cp311-*",
-    "cp312-*",
-    "cp313-*",
-    "cp314-*",
-    "cp314t-*",
+    "cp314-manylinux_x86_64",
+    "cp314-manylinux_aarch64",
+    "cp314-macosx_arm64",
 ]
 
 # --- Coverage ---

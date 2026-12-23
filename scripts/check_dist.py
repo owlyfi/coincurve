@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import tarfile
+import zipfile
 from pathlib import Path
 
-PYTHON_TAGS = {"cp310", "cp311", "cp312", "cp313", "cp314", "cp314t"}
+PYTHON_TAGS = {"cp314"}
 PLATFORM_TAGS = {
     "macos-arm64",
-    "macos-x86_64",
     "manylinux-aarch64",
     "manylinux-x86_64",
-    "musllinux-aarch64",
-    "musllinux-x86_64",
-    "windows-amd64",
-    "windows-arm64",
 }
+SDIST_LICENSES = {"LICENSE-APACHE", "LICENSE-MIT", "LICENSE-cffi-2", "NOTICE"}
+WHEEL_LICENSES = {"LICENSE-APACHE", "LICENSE-MIT", "LICENSE-cffi", "NOTICE"}
 
 
 def classify_platform(platform: str) -> str:
@@ -56,7 +55,14 @@ def classify_wheel(wheel: Path, version: str) -> tuple[str, str]:
     return build_tag, classify_platform(platform)
 
 
-def check_distribution(directory: Path) -> None:
+def check_licenses(archive: Path, names: list[str], prefix: str, licenses: set[str]) -> None:
+    missing = sorted(name for name in licenses if f"{prefix}/{name}" not in names)
+    if missing:
+        message = f"Missing license files in {archive.name}: {missing}"
+        raise RuntimeError(message)
+
+
+def check_distribution(directory: Path, expected_version: str) -> None:
     sdists = sorted(directory.glob("*.tar.gz"))
     if len(sdists) != 1:
         message = f"Expected exactly one source distribution, found: {[path.name for path in sdists]}"
@@ -69,6 +75,11 @@ def check_distribution(directory: Path) -> None:
         message = f"Unexpected source distribution name: {sdist_name}"
         raise RuntimeError(message)
     version = sdist_name[len(sdist_prefix) : -len(sdist_suffix)]
+    if version != expected_version:
+        message = f"Expected version {expected_version}, found: {version}"
+        raise RuntimeError(message)
+    with tarfile.open(sdists[0]) as sdist:
+        check_licenses(sdists[0], sdist.getnames(), f"coincurve-{version}", SDIST_LICENSES)
 
     wheels = sorted(directory.glob("*.whl"))
     actual = {classify_wheel(wheel, version) for wheel in wheels}
@@ -83,12 +94,17 @@ def check_distribution(directory: Path) -> None:
         )
         raise RuntimeError(message)
 
+    for path in wheels:
+        with zipfile.ZipFile(path) as wheel:
+            check_licenses(path, wheel.namelist(), f"coincurve-{version}.dist-info/licenses", WHEEL_LICENSES)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify coincurve release artifacts")
     parser.add_argument("directory", type=Path)
+    parser.add_argument("version")
     args = parser.parse_args()
-    check_distribution(args.directory)
+    check_distribution(args.directory, args.version)
 
 
 if __name__ == "__main__":
